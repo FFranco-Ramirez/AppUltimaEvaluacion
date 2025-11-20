@@ -1,0 +1,41 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# Archivos generados por el sistema de construcción
+*.apk
+*.aab
+*.ap_
+*.a_
+*.dex
+build/
+*/build/
+
+# Archivos de configuración local
+.idea/
+.gradle/
+local.properties
+*.iml
+*.hprof
+
+# Archivos de sistema operativo
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Capturas de Android Studio
+captures/

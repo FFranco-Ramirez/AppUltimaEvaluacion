@@ -1,0 +1,215 @@
+/*
+================================================================================
+ CÓDIGO FINAL PARA EL PROYECTO DE CONTROL DE ACCESO IOT (CONDOMINIOS)
+================================================================================
+ Placa: NodeMCU V3 (ESP8266)
+ Funcionalidad:
+ 1. Se conecta a la red WiFi.
+ 2. En un bucle constante, realiza dos tareas:
+    a. Escanea en busca de tarjetas/llaveros RFID.
+    b. Pregunta a la API si hay comandos manuales pendientes (ej: abrir desde la app).
+ 3. Si se presenta una tarjeta RFID:
+    - Envía el UID a la API (validate.php) para su validación.
+    - Si la API responde "válido": enciende el LED en verde y abre la barrera (servo).
+    - Si la API responde "inválido": enciende el LED en rojo.
+ 4. Si la API tiene un comando "open":
+    - Enciende el LED en verde y abre la barrera.
+*/
+
+// --- LIBRERÍAS ---
+#include <ESP8266WiFi.h>
+#include <ESP8266HTTPClient.h>
+#include <ArduinoJson.h> // Necesaria para procesar las respuestas de la API
+#include <SPI.h>
+#include <MFRC522.h>
+#include <Adafruit_NeoPixel.h>
+#include <Servo.h>
+
+// ==============================================================================
+// --- CONFIGURACIÓN (MODIFICAR ESTOS VALORES) ---
+// ==============================================================================
+
+// 1. Configuración de tu red WiFi
+const char* WIFI_SSID = "J3tbl4k";
+const char* WIFI_PASSWORD = "qwerty123";
+
+// 2. Configuración de tu API
+//    Reemplaza "TU_IP_DE_AWS" por la dirección IP pública de tu instancia EC2.
+const char* API_HOST = "http://TU_IP_DE_AWS/APIphp/";
+
+// 3. Identificador único para este dispositivo NodeMCU
+const char* DEVICE_ID = "NodeMCU_Device_1";
+
+// 4. Pines de Hardware
+const int PIN_SERVO = D1;  // Pin para el Servo Motor (ej: D1)
+const int PIN_NEOPIXEL = D2; // Pin para el Anillo LED (ej: D2)
+const int PIN_RFID_SS = D8;  // Pin SS (SDA) del lector RFID (ej: D8)
+const int PIN_RFID_RST = D3; // Pin RST del lector RFID (ej: D3)
+
+// 5. Configuración del Anillo LED
+const int NUM_LEDS = 12;
+
+// ==============================================================================
+// --- INICIALIZACIÓN DE COMPONENTES ---
+// ==============================================================================
+
+// Lector RFID
+MFRC522 mfrc522(PIN_RFID_SS, PIN_RFID_RST);
+
+// Anillo LED
+Adafruit_NeoPixel anillo = Adafruit_NeoPixel(NUM_LEDS, PIN_NEOPIXEL, NEO_GRB + NEO_KHZ800);
+
+// Servo Motor
+Servo servo;
+
+// Variables para el control del bucle no bloqueante
+unsigned long lastCommandCheck = 0;
+const long commandCheckInterval = 2000; // Revisa comandos cada 2 segundos
+
+// ==============================================================================
+// --- FUNCIONES AUXILIARES ---
+// ==============================================================================
+
+// Función para cambiar el color de todo el anillo LED
+void setColor(uint32_t color) {
+  for (int i = 0; i < NUM_LEDS; i++) {
+    anillo.setPixelColor(i, color);
+  }
+  anillo.show();
+}
+
+// Función para manejar el acceso concedido
+void handleAccessGranted() {
+  Serial.println("ACCESO CONCEDIDO");
+  setColor(anillo.Color(0, 150, 0)); // Verde
+  servo.write(90); // Abre la barrera (ajusta el ángulo si es necesario)
+  delay(5000); // Mantiene la barrera abierta por 5 segundos
+  servo.write(0);  // Cierra la barrera
+  setColor(0);     // Apaga el LED
+}
+
+// Función para manejar el acceso denegado
+void handleAccessDenied() {
+  Serial.println("ACCESO DENEGADO");
+  setColor(anillo.Color(150, 0, 0)); // Rojo
+  delay(2000); // Muestra el color rojo por 2 segundos
+  setColor(0);     // Apaga el LED
+}
+
+// Función para conectar a la red WiFi
+void setupWiFi() {
+  delay(10);
+  Serial.println();
+  Serial.print("Conectando a ");
+  Serial.println(WIFI_SSID);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+    setColor(anillo.Color(0, 0, 50)); // Azul mientras conecta
+    delay(500);
+    setColor(0);
+  }
+  Serial.println("");
+  Serial.println("WiFi conectado!");
+  Serial.print("Dirección IP: ");
+  Serial.println(WiFi.localIP());
+}
+
+// ==============================================================================
+// --- SETUP ---
+// ==============================================================================
+
+void setup() {
+  Serial.begin(9600);
+  SPI.begin();
+  mfrc522.PCD_Init();
+  
+  anillo.begin();
+  anillo.setBrightness(50);
+  anillo.show(); // Apaga todos los LEDs al iniciar
+
+  servo.attach(PIN_SERVO);
+  servo.write(0); // Asegura que la barrera esté cerrada al iniciar
+
+  setupWiFi();
+
+  Serial.println("Sistema de Control de Acceso listo.");
+  setColor(anillo.Color(0, 50, 0)); // Verde suave para indicar que está listo
+  delay(1000);
+  setColor(0);
+}
+
+// ==============================================================================
+// --- LOOP PRINCIPAL ---
+// ==============================================================================
+
+void loop() {
+  // Tarea 1: Revisar si hay una nueva tarjeta RFID
+  if (mfrc522.PICC_IsNewCardPresent() && mfrc522.PICC_ReadCardSerial()) {
+    String uid = "";
+    for (byte i = 0; i < mfrc522.uid.size; i++) {
+      uid += String(mfrc522.uid.uidByte[i], HEX);
+    }
+    uid.toUpperCase();
+    Serial.print("Tarjeta detectada. UID: ");
+    Serial.println(uid);
+
+    // Validar la tarjeta con la API
+    WiFiClient client;
+    HTTPClient http;
+    
+    String url = String(API_HOST) + "validate.php?uid=" + uid;
+    
+    if (http.begin(client, url)) {
+      int httpCode = http.GET();
+      if (httpCode == HTTP_CODE_OK) {
+        String payload = http.getString();
+        DynamicJsonDocument doc(1024);
+        deserializeJson(doc, payload);
+        
+        if (doc["ok"] == true && doc["isValid"] == true) {
+          handleAccessGranted();
+        } else {
+          handleAccessDenied();
+        }
+      } else {
+        Serial.printf("[HTTP] GET... falló, código: %d\n", httpCode);
+      }
+      http.end();
+    } else {
+      Serial.println("[HTTP] No se pudo conectar");
+    }
+    
+    mfrc522.PICC_HaltA();
+    mfrc522.PCD_StopCrypto1();
+  }
+
+  // Tarea 2: Revisar si hay comandos manuales desde la API (de forma no bloqueante)
+  if (millis() - lastCommandCheck > commandCheckInterval) {
+    lastCommandCheck = millis();
+    
+    WiFiClient client;
+    HTTPClient http;
+    
+    String url = String(API_HOST) + "next_command.php?device_id=" + String(DEVICE_ID);
+
+    if (http.begin(client, url)) {
+      int httpCode = http.GET();
+      if (httpCode == HTTP_CODE_OK) {
+        String payload = http.getString();
+        if (payload.length() > 0 && payload != "null") {
+          DynamicJsonDocument doc(1024);
+          deserializeJson(doc, payload);
+          
+          const char* action = doc["action"];
+          if (action && strcmp(action, "open") == 0) {
+            Serial.println("Comando manual 'open' recibido desde la API.");
+            handleAccessGranted();
+          }
+        }
+      }
+      http.end();
+    }
+  }
+}

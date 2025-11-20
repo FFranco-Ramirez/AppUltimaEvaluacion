@@ -1,0 +1,5 @@
+
+
+- Comando: php -r "echo password_hash('Admin123!', PASSWORD_BCRYPT), PHP_EOL;"
+- Haz lo mismo para el operador: php -r "echo password_hash('Operador123!', PASSWORD_BCRYPT), PHP_EOL;"
+- Copia el resultado (se verá como $2y$10$... ) en password_hash de cada usuario.
